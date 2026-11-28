@@ -66,6 +66,8 @@ export default function BookDashboardPage({ params }: { params: Promise<{ id: st
         const bookId = book.id
         const showAuthorSyncFailed = () => {
           toast.error('Author saved on this device — cloud sync failed', {
+            // Retry is the only recovery path, so don't let it time out.
+            duration: Infinity,
             action: {
               label: 'Retry',
               onClick: async () => {
