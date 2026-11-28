@@ -44,16 +44,39 @@ export default function BookDashboardPage({ params }: { params: Promise<{ id: st
 
   const saveEdits = useCallback(async () => {
     if (!book) return
+    // Only send fields that actually changed: passing an unchanged author fired the
+    // catalog PUT on every rename, so an offline rename showed a false failure.
+    const changes: { title?: string; author?: string } = {}
+    const title = editTitle.trim() || book.title
+    const author = editAuthor.trim()
+    if (title !== book.title) changes.title = title
+    if (author !== book.author) changes.author = author
+    if (Object.keys(changes).length === 0) {
+      setEditing(false)
+      return
+    }
     setSaving(true)
     try {
       const { BookRepository } = await import('@/lib/repositories')
       const bookRepo = new BookRepository()
-      const result = await bookRepo.updateDetails(book.id, {
-        title: editTitle.trim() || book.title,
-        author: editAuthor.trim(),
-      })
+      const result = await bookRepo.updateDetails(book.id, changes)
       if (result.backendSyncFailed) {
-        toast.warning('Saved locally — cloud sync failed, will retry')
+        // Nothing retries an author push on its own (/sync never carries author),
+        // so offer the retry instead of promising one.
+        const bookId = book.id
+        const showAuthorSyncFailed = () => {
+          toast.error('Author saved on this device — cloud sync failed', {
+            action: {
+              label: 'Retry',
+              onClick: async () => {
+                const retry = await bookRepo.retryAuthorPush(bookId)
+                if (retry.backendSyncFailed) showAuthorSyncFailed()
+                else toast.success('Author synced')
+              },
+            },
+          })
+        }
+        showAuthorSyncFailed()
       }
     } catch (err) {
       console.error('Failed to save book details:', err)

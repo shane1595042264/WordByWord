@@ -104,14 +104,32 @@ export class BookRepository {
     const book = await db.books.get(id)
     if (!book?.remoteId) return { backendSyncFailed: false }
 
-    // Sync to backend
+    return this.putMetadata(book.remoteId, backendData)
+  }
+
+  /**
+   * Re-send the book's CURRENT local author to the catalog. /sync never carries
+   * author (bookToSync has no author field), so a failed updateDetails push is only
+   * ever recovered by this explicit retry. Reads the live row so a retry can't
+   * overwrite a newer edit with the value from the failed attempt.
+   */
+  async retryAuthorPush(id: string): Promise<{ backendSyncFailed: boolean }> {
+    const book = await db.books.get(id)
+    if (!book?.remoteId) return { backendSyncFailed: false }
+    return this.putMetadata(book.remoteId, { author: book.author })
+  }
+
+  private async putMetadata(
+    remoteId: string,
+    backendData: Record<string, unknown>,
+  ): Promise<{ backendSyncFailed: boolean }> {
     try {
       const tokenRes = await fetch('/api/auth/token')
       if (!tokenRes.ok) return { backendSyncFailed: true }
       const { token } = await tokenRes.json()
 
       const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api'
-      const res = await fetch(`${apiUrl}/books/${book.remoteId}/metadata`, {
+      const res = await fetch(`${apiUrl}/books/${remoteId}/metadata`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',

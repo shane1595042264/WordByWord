@@ -111,5 +111,52 @@ describe('BookRepository', () => {
       expect(sentBody).not.toHaveProperty('title')
       expect((await db.books.get(book.id))?.title).toBe('My Private Rename')
     })
+
+    // KAN-426: /sync never carries author, so a failed push is only recovered by
+    // an explicit retry — which must send the CURRENT local author.
+    it('retryAuthorPush re-sends the current local author after a failed push', async () => {
+      const metadataBodies: Record<string, unknown>[] = []
+      let failMetadata = true
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : (input as Request).url ?? String(input)
+        if (url === '/api/auth/token') {
+          return new Response(JSON.stringify({ token: 'fake.jwt.token' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        metadataBodies.push(JSON.parse(init?.body as string))
+        if (failMetadata) throw new TypeError('Failed to fetch')
+        return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+      }) as typeof fetch
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+      const book = await syncedBook('Title')
+      expect((await repo.updateDetails(book.id, { author: 'First Edit' })).backendSyncFailed).toBe(true)
+
+      // A newer local edit lands before the retry; the retry must not resurrect 'First Edit'.
+      await db.books.update(book.id, { author: 'Second Edit' })
+      failMetadata = false
+      expect((await repo.retryAuthorPush(book.id)).backendSyncFailed).toBe(false)
+
+      expect(metadataBodies).toEqual([{ author: 'First Edit' }, { author: 'Second Edit' }])
+    })
+
+    it('retryAuthorPush reports failure when the PUT is rejected', async () => {
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : (input as Request).url ?? String(input)
+        if (url === '/api/auth/token') {
+          return new Response(JSON.stringify({ token: 'fake.jwt.token' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        return new Response('{}', { status: 502 })
+      }) as typeof fetch
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+      const book = await syncedBook('Title')
+      expect((await repo.retryAuthorPush(book.id)).backendSyncFailed).toBe(true)
+    })
   })
 })
