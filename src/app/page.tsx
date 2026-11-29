@@ -58,6 +58,19 @@ export default function HomePage() {
       // so the click always runs a real sync (KAN-401).
       const result = await syncService.syncAfterInFlight()
       setLastSynced(syncService.getLastSyncedAt())
+      // A no-token skip emits no sync status, so nothing else tells the user
+      // their changes never left this device (KAN-428). failed/partial already
+      // toast through nibble:sync-status.
+      if (result.status === 'skipped' && result.reason === 'no-token') {
+        const offline = typeof navigator !== 'undefined' && navigator.onLine === false
+        toast.error('Sync did not run', {
+          description: offline
+            ? 'You are offline. Your changes are saved on this device and will sync once you reconnect.'
+            : 'You are signed out or your session expired. Sign in again and retry.',
+          duration: 10000,
+          ...(offline ? {} : { action: { label: 'Sign in', onClick: () => window.location.assign('/auth/login') } }),
+        })
+      }
       // complete/partial already fired nibble:sync-complete, which refreshes the
       // grid in place; only a skipped/failed sync still needs a (silent) re-read.
       if (result.status !== 'complete' && result.status !== 'partial') refresh({ silent: true })
