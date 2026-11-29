@@ -1,6 +1,6 @@
 'use client'
 
-import { use, useState, useEffect, useCallback, useTransition } from 'react'
+import { use, useState, useEffect, useCallback, useRef, useTransition } from 'react'
 import Link from 'next/link'
 import { toast } from 'sonner'
 import { ArrowLeftIcon, ArrowRightIcon, PencilIcon } from 'lucide-react'
@@ -30,6 +30,38 @@ export default function BookDashboardPage({ params }: { params: Promise<{ id: st
   useEffect(() => {
     setCoverError(false)
   }, [book?.coverImage])
+
+  const handleGenerateCover = useCallback(async () => {
+    if (!book) return
+    setGeneratingCover(true)
+    try {
+      const { generateCover } = await import('@/lib/services/cover-service')
+      const outcome = await generateCover(book)
+      if (outcome === 'set') {
+        refresh()
+      } else if (outcome === 'unsynced') {
+        toast.info("No cover found — this book hasn't synced yet, so its catalog cover can't be looked up")
+      } else if (outcome === 'failed') {
+        // A failed lookup isn't "no cover exists" — say so and keep Retry on screen.
+        toast.error("Couldn't look up a cover — check your connection and try again", {
+          duration: Infinity,
+          action: { label: 'Retry', onClick: () => { void handleGenerateCoverRef.current() } },
+        })
+      } else {
+        toast.info('No cover found for this book — keeping the generated cover')
+      }
+    } catch (err) {
+      console.error('Failed to generate cover:', err)
+      toast.error('Failed to generate cover')
+    } finally {
+      setGeneratingCover(false)
+    }
+  }, [book, refresh])
+  // The Retry toast outlives this render; call the latest handler, not a stale book.
+  const handleGenerateCoverRef = useRef(handleGenerateCover)
+  useEffect(() => {
+    handleGenerateCoverRef.current = handleGenerateCover
+  }, [handleGenerateCover])
 
   const startEditing = useCallback(() => {
     if (!book) return
@@ -205,56 +237,7 @@ export default function BookDashboardPage({ params }: { params: Promise<{ id: st
                 variant="outline"
                 className="text-[11px] px-2 py-1 shadow-sm"
                 disabled={generatingCover}
-                onClick={async () => {
-                  if (!book) return
-                  setGeneratingCover(true)
-                  let coverSet = false
-                  try {
-                    // Try 1: render page 1 from PDF blob
-                    if (book.pdfBlob) {
-                      const { PDFService } = await import('@/lib/services/pdf-service')
-                      const pdfSvc = new PDFService()
-                      const cover = await pdfSvc.renderPageToImage(book.pdfBlob, 1, 1.5)
-                      if (cover) {
-                        const { db } = await import('@/lib/db/database')
-                        await db.books.update(book.id, { coverImage: cover, updatedAt: Date.now() })
-                        // Auto-sync will push coverUrl to backend on next sync cycle
-                        const { syncService } = await import('@/lib/services/sync-service')
-                        syncService.markDirty()
-                        coverSet = true
-                      }
-                    }
-                    // Try 2: Google Books cover via backend (only if PDF path didn't produce a cover)
-                    if (!coverSet) {
-                      const tokenRes = await fetch('/api/auth/token')
-                      if (tokenRes.ok) {
-                        const { token } = await tokenRes.json()
-                        const apiUrl = process.env.NEXT_PUBLIC_API_URL || ''
-                        const res = await fetch(`${apiUrl}/books/${book.remoteId}/summary`, {
-                          headers: { Authorization: `Bearer ${token}` },
-                        })
-                        if (res.ok) {
-                          const data = await res.json()
-                          if (data.catalog?.coverUrl) {
-                            const { db } = await import('@/lib/db/database')
-                            await db.books.update(book.id, { coverImage: data.catalog.coverUrl, updatedAt: Date.now() })
-                            coverSet = true
-                          }
-                        }
-                      }
-                    }
-                    if (coverSet) {
-                      refresh()
-                    } else {
-                      toast.info('No cover available — you can upload one manually')
-                    }
-                  } catch (err) {
-                    console.error('Failed to generate cover:', err)
-                    toast.error('Failed to generate cover')
-                  } finally {
-                    setGeneratingCover(false)
-                  }
-                }}
+                onClick={handleGenerateCover}
               >
                 {generatingCover ? 'Generating...' : 'Generate Cover'}
               </Button>
