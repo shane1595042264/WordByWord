@@ -170,9 +170,9 @@ export default function BookDashboardPage({ params }: { params: Promise<{ id: st
     )
   }
 
-  const sectionsRead = book.allSections.filter(s => s.isRead).length
-  const sectionsTotal = book.allSections.length
-  const percentRead = sectionsTotal > 0 ? Math.round((sectionsRead / sectionsTotal) * 100) : 0
+  // Same numbers as the library card and the drilldown: partial scroll counts,
+  // capped at 99% until every section is read (KAN-432).
+  const { read: sectionsRead, total: sectionsTotal, percentage: percentRead } = book.progress
 
   // Continue Reading: prefer the last-accessed section (tracks actual reading position)
   // Falls back to the old heuristic (last read → first unread) for books without saved position
