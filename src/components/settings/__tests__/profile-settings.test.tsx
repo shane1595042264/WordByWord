@@ -24,10 +24,12 @@ function json(body: unknown, status = 200) {
 }
 
 let meResponses: Response[]
+let avatarResponse: () => Response
 const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
   const url = String(input)
   if (url === '/api/auth/token') return json({ token: 't' })
   if (url.endsWith('/users/me')) return meResponses.shift() ?? json(profile)
+  if (url.endsWith('/users/me/avatar')) return avatarResponse()
   throw new Error(`unexpected fetch ${url}`)
 })
 
@@ -59,5 +61,38 @@ describe('ProfileSettings', () => {
     expect(await screen.findByLabelText('Display name')).toBeTruthy()
     expect(screen.getByText('Change password')).toBeTruthy()
     expect(screen.queryByText('Failed to load profile')).toBeNull()
+  })
+
+  // KAN-431: every failed upload said "Please try again", even when the server
+  // had said the file itself was unreadable, so the reader retried forever.
+  async function uploadWith(response: () => Response) {
+    avatarResponse = response
+    meResponses = [json(profile)]
+    const { container } = render(<ProfileSettings />)
+    await screen.findByLabelText('Display name')
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, {
+      target: { files: [new File(['garbage'], 'x.png', { type: 'image/png' })] },
+    })
+  }
+
+  it("shows the server's reason when it rejects the file", async () => {
+    const message = 'Could not read this image. Please choose a valid JPEG, PNG, or WebP file.'
+    await uploadWith(() => json({ error: { code: 'VALIDATION_ERROR', message, status: 400 } }, 400))
+    expect(await screen.findByText(message)).toBeTruthy()
+    expect(screen.queryByText('Failed to upload image. Please try again.')).toBeNull()
+  })
+
+  it('keeps the try-again copy for a server fault', async () => {
+    await uploadWith(() =>
+      json({ error: { code: 'INTERNAL_ERROR', message: 'Internal server error', status: 500 } }, 500),
+    )
+    expect(await screen.findByText('Failed to upload image. Please try again.')).toBeTruthy()
+    expect(screen.queryByText('Internal server error')).toBeNull()
+  })
+
+  it('keeps the try-again copy for a 4xx without a readable message', async () => {
+    await uploadWith(() => new Response('Bad Request', { status: 400 }))
+    expect(await screen.findByText('Failed to upload image. Please try again.')).toBeTruthy()
   })
 })

@@ -114,7 +114,18 @@ export function ProfileSettings() {
         body: formData,
       })
 
-      if (!res.ok) throw new Error('Failed to upload avatar')
+      if (!res.ok) {
+        // A 4xx is about this file (unreadable image, wrong type, too big) and
+        // retrying it can't help, so show the server's reason (KAN-431).
+        const data = await res.json().catch(() => null)
+        const message = data?.error?.message
+        setError(
+          res.status < 500 && typeof message === 'string' && message
+            ? message
+            : 'Failed to upload image. Please try again.',
+        )
+        return
+      }
 
       const { avatarUrl, r2Key } = await res.json()
       setSelectedAvatar(avatarUrl)
