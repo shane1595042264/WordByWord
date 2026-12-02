@@ -983,7 +983,7 @@ class SyncService {
       }
 
       // Apply server changes to existing local entities (updates + reading progress)
-      await this.applyServerChanges(result.serverChanges, bookRemoteIdMap)
+      await this.applyServerChanges(result.serverChanges, bookRemoteIdMap, token, signal)
 
       if (resolution === 'local') {
         // User chose local wins — don't download cloud books or apply deletions
@@ -1652,6 +1652,39 @@ class SyncService {
     }
   }
 
+  // An EPUB upload writes its local row with no author, cover or page count and
+  // leaves them to the backend, which fills the catalog as the job finishes. Only
+  // a downloaded book ever read the catalog, so the uploading device kept the
+  // placeholders forever (KAN-433). Fill the fields that are still empty — never
+  // a cover or author the user set — and leave updatedAt alone: these are
+  // backend-managed, so there is nothing to push. A failed fetch writes nothing,
+  // and totalPages stays 0, so the next full sync tries again.
+  private async fillCatalogFields(
+    localId: string,
+    sb: Record<string, unknown>,
+    token: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    let catalog: { author?: string | null; coverUrl?: string | null } | undefined
+    try {
+      const res = await fetch(`${this.getApiUrl()}/books/${sb.id as string}/summary`, {
+        headers: { Authorization: `Bearer ${token}` },
+        signal,
+      })
+      if (!res.ok) return
+      catalog = (await res.json()).catalog ?? undefined
+    } catch {
+      return
+    }
+    if (!catalog || signal?.aborted) return
+    const totalPages = (sb.totalPages as number) || 0
+    await db.books.where('id').equals(localId).modify((row) => {
+      if (!row.author && catalog.author) row.author = catalog.author
+      if (!row.coverImage && catalog.coverUrl) row.coverImage = catalog.coverUrl
+      if (!row.totalPages && totalPages > 0) row.totalPages = totalPages
+    })
+  }
+
   // ── Apply server changes to existing local entities ──────────
 
   private async applyServerChanges(
@@ -1663,6 +1696,8 @@ class SyncService {
       settings?: Record<string, unknown> | null
     },
     bookRemoteIdMap: Map<string, string>,
+    token?: string,
+    signal?: AbortSignal,
   ) {
     const remoteToLocal = new Map<string, string>()
     for (const [localId, remoteId] of bookRemoteIdMap) {
@@ -1702,6 +1737,10 @@ class SyncService {
           lastAccessedWordIndex: (sb.lastAccessedWordIndex as number) ?? local.lastAccessedWordIndex,
           updatedAt: serverUpdated,
         })
+      }
+      // Must run after the update above, which writes the stale local.coverImage back.
+      if (token && serverProcessingStatus === 'complete' && local.format === 'epub' && !local.totalPages) {
+        await this.fillCatalogFields(localId, sb, token, signal)
       }
     }
 

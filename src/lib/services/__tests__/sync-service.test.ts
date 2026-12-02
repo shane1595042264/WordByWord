@@ -1690,6 +1690,109 @@ describe('syncService.applyServerChanges() — book completion follows pulled re
   })
 })
 
+// KAN-433: an EPUB upload's local row starts with no author, cover or page
+// count; the pull has to fill them from the catalog once processing finishes.
+describe('syncService.applyServerChanges() — EPUB upload picks up its catalog fields', () => {
+  const realFetch = globalThis.fetch
+  afterEach(() => { globalThis.fetch = realFetch })
+  type Internals = {
+    applyServerChanges: (
+      c: { books?: Record<string, unknown>[] },
+      m: Map<string, string>,
+      token?: string,
+    ) => Promise<void>
+  }
+  const t0 = Date.parse('2026-11-01T00:00:00.000Z')
+  const later = new Date(t0 + 60_000).toISOString()
+  const cover = 'data:image/jpeg;base64,AAAA'
+  let summaryCalls = 0
+
+  function mockSummary(status = 200) {
+    summaryCalls = 0
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith('/books/remote-book-1/summary')) {
+        summaryCalls++
+        return new Response(
+          JSON.stringify({ book: {}, catalog: { title: 'Book', author: 'Beth Hensperger', coverUrl: cover, format: 'epub' } }),
+          { status, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      throw new Error('Unexpected fetch in test: ' + url)
+    }) as typeof fetch
+  }
+
+  async function seed(over: Record<string, unknown> = {}) {
+    await db.delete()
+    await db.open()
+    await db.books.add({
+      id: 'local-book-1', title: 'book_final(1)', author: '', totalPages: 0, format: 'epub',
+      coverImage: null, structureSource: 'epub', processingStatus: 'processing',
+      createdAt: t0, updatedAt: t0, lastReadAt: null, lastAccessedSectionId: null,
+      lastAccessedScrollProgress: null, lastAccessedWordIndex: null,
+      completedAt: null, remoteId: 'remote-book-1', catalogId: 'cat-1', ...over,
+    } as Parameters<typeof db.books.add>[0])
+  }
+
+  const apply = (over: Record<string, unknown> = {}, token: string | undefined = 'tok') =>
+    (syncService as unknown as Internals).applyServerChanges(
+      { books: [{ id: 'remote-book-1', customTitle: 'book_final(1)', coverUrl: null, processingStatus: 'complete', structureSource: 'epub', totalPages: 24, updatedAt: later, ...over }] },
+      new Map([['local-book-1', 'remote-book-1']]),
+      token,
+    )
+
+  it('fills author, cover and page count when processing finishes', async () => {
+    await seed()
+    mockSummary()
+    await apply()
+
+    const book = await db.books.get('local-book-1')
+    expect(book).toMatchObject({ author: 'Beth Hensperger', coverImage: cover, totalPages: 24, processingStatus: 'complete', title: 'book_final(1)' })
+    // Same stamp the processing -> complete flip already wrote; the fill adds no bump.
+    expect(book?.updatedAt).toBe(Date.parse(later))
+  })
+
+  it('heals an already-complete row on a pull where the server row is not newer, without bumping updatedAt', async () => {
+    await seed({ processingStatus: 'complete', updatedAt: t0 + 120_000 })
+    mockSummary()
+    await apply()
+
+    const book = await db.books.get('local-book-1')
+    expect(book).toMatchObject({ author: 'Beth Hensperger', coverImage: cover, totalPages: 24 })
+    expect(book?.updatedAt).toBe(t0 + 120_000)
+  })
+
+  it("keeps a cover and author the user already has", async () => {
+    await seed({ author: 'Me', coverImage: 'data:image/png;base64,USER' })
+    mockSummary()
+    await apply()
+
+    const book = await db.books.get('local-book-1')
+    expect(book).toMatchObject({ author: 'Me', coverImage: 'data:image/png;base64,USER', totalPages: 24 })
+  })
+
+  it('does not fetch the summary for a row that already has its page count, a PDF, or a book still processing', async () => {
+    mockSummary()
+    await seed({ totalPages: 24, processingStatus: 'complete' })
+    await apply()
+    await seed({ format: 'pdf' })
+    await apply()
+    await seed()
+    await apply({ processingStatus: 'processing' })
+    expect(summaryCalls).toBe(0)
+  })
+
+  it('writes nothing when the summary fetch fails, so a later sync can retry', async () => {
+    await seed({ processingStatus: 'complete', updatedAt: t0 + 120_000 })
+    mockSummary(500)
+    await apply()
+
+    const book = await db.books.get('local-book-1')
+    expect(book).toMatchObject({ author: '', coverImage: null, totalPages: 0, updatedAt: t0 + 120_000 })
+    expect(summaryCalls).toBe(1)
+  })
+})
+
 // KAN-386: the server sends no book completedAt, so a downloaded book has to
 // derive it from the sections it arrives with or a finished book shows "100%".
 describe('syncService download — book completion follows downloaded read state', () => {
