@@ -1,6 +1,6 @@
 'use client'
 
-import { use, useCallback, useMemo, useRef, useState, useEffect, type MutableRefObject } from 'react'
+import { use, useCallback, useMemo, useRef, useState, useEffect, useLayoutEffect, type MutableRefObject } from 'react'
 import { notFound, useRouter } from 'next/navigation'
 import { toast } from 'sonner'
 import { reportLazyImportError, notifyChunkReloadOnce } from '@/lib/lazy-import-error'
@@ -22,6 +22,7 @@ import { useVimMode, getEffectiveRulebook } from '@/lib/vim'
 import { EDGE_DELTA } from '@/lib/vim/use-vim-mode'
 import { NibService } from '@/lib/services/nib-service'
 import { BookRepository } from '@/lib/repositories'
+import { db } from '@/lib/db/database'
 import { resolvePdfPageNav, clampPage } from '@/lib/reader/page-navigation'
 import { resolveTextViewPosition, type SavedTextPosition } from '@/lib/reader/text-view-position'
 import type { PdfTextCursorHandle } from '@/lib/pdf-text/types'
@@ -278,16 +279,42 @@ export default function ReaderPage({ params }: { params: Promise<{ id: string; s
     })
   }, [])
 
+  // Whether the debounced save below has a write waiting, and which section the
+  // reader's saved position has been restored for. Unmount uses both (KAN-434).
+  const lastAccessedPendingRef = useRef(false)
+  const positionSettledRef = useRef<string | null>(null)
+  const savedLastSectionIdRef = useRef<string | null | undefined>(undefined)
+  savedLastSectionIdRef.current = book?.lastAccessedSectionId
+
   // Debounced save: fires 2s after any position change. `sectionProgress`
   // follows text-pane scrolling, so a scroll-only session schedules a save too.
   useEffect(() => {
     if (!bookId || !sectionId) return
+    lastAccessedPendingRef.current = true
     const timer = setTimeout(() => {
+      lastAccessedPendingRef.current = false
       const { progress, wordIndex } = resolvePosition()
       bookRepoRef.current?.updateLastAccessed(bookId, positionRef.current.sectionId, progress, wordIndex)
     }, 2000)
     return () => clearTimeout(timer)
   }, [bookId, sectionId, effectiveProgress, selectedWordIndex, sectionProgress, resolvePosition])
+
+  // Leaving the reader (Dashboard, Ctrl+B, Prev/Next, sidebar, Back) is a
+  // client-side navigation that unmounts this page, so the timer above is
+  // cancelled. Write its pending save now instead of dropping it. A layout
+  // cleanup runs before the child viewers' refs are detached, so
+  // resolvePosition() still sees the live pane. Skipped when the position this
+  // section had saved hasn't been restored yet: the pane is still at its entry
+  // point, and saving that would overwrite where the reader left off.
+  useLayoutEffect(() => () => {
+    if (!lastAccessedPendingRef.current) return
+    const savedSectionId = savedLastSectionIdRef.current
+    const leavingSectionId = positionRef.current.sectionId
+    if (savedSectionId === leavingSectionId && positionSettledRef.current !== leavingSectionId) return
+    lastAccessedPendingRef.current = false
+    const { progress, wordIndex } = resolvePosition()
+    bookRepoRef.current?.updateLastAccessed(bookId, leavingSectionId, progress, wordIndex)
+  }, [bookId, resolvePosition])
 
   // Save immediately on page unload / tab hide (best-effort).
   // Must be synchronous — the browser does not await async work during these
@@ -362,13 +389,13 @@ export default function ReaderPage({ params }: { params: Promise<{ id: string; s
 
     const restore = getRestore()
     // Skip if Continue Reading scroll param exists (handled via currentPage already)
-    if (restore && !restore.applied && restore.scrollProgress != null) return
+    if (restore && !restore.applied && restore.scrollProgress != null) { positionSettledRef.current = sectionId; return }
     // A `?page=N` arrival already opened the viewer on page N — restoring the
     // section's old scroll percent would drag the reader off the page they asked for.
-    if (restore && restore.page != null) return
+    if (restore && restore.page != null) { positionSettledRef.current = sectionId; return }
 
     const savedProgress = section.scrollProgress
-    if (savedProgress == null || savedProgress <= 0) return
+    if (savedProgress == null || savedProgress <= 0) { positionSettledRef.current = sectionId; return }
 
     // Wait for PDF pages to render before scrolling
     const timer = setTimeout(() => {
@@ -377,6 +404,7 @@ export default function ReaderPage({ params }: { params: Promise<{ id: string; s
         const maxScroll = el.scrollHeight - el.clientHeight
         el.scrollTop = (savedProgress / 100) * maxScroll
       }
+      positionSettledRef.current = sectionId
     }, 800)
 
     return () => clearTimeout(timer)
@@ -709,6 +737,7 @@ export default function ReaderPage({ params }: { params: Promise<{ id: string; s
         } else {
           nibTextViewerRef.current?.selectWordByDelta(0)
         }
+        if (textContentReady) positionSettledRef.current = sectionId
       }, 300) // Slightly longer delay for content to render
       return () => clearTimeout(t)
     }
@@ -748,6 +777,9 @@ export default function ReaderPage({ params }: { params: Promise<{ id: string; s
   // timer would let whichever fires last cancel the other's pending write.
   const scrollDbTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pageDbTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // The write each timer is holding, so unmount can run it at once.
+  const pendingScrollSaveRef = useRef<(() => void) | null>(null)
+  const pendingPageSaveRef = useRef<(() => void) | null>(null)
   const saveErrorShownRef = useRef(false)
 
   // Rejection handler for the lazy `import('@/lib/db/database')` itself failing
@@ -770,27 +802,31 @@ export default function ReaderPage({ params }: { params: Promise<{ id: string; s
    */
   const persistScrollProgress = useCallback((percent: number, initial = false) => {
     if (scrollDbTimerRef.current) clearTimeout(scrollDbTimerRef.current)
-    scrollDbTimerRef.current = setTimeout(() => {
-      import('@/lib/db/database').then(({ db }) => {
-        const now = Date.now()
-        // `initial` is the post-mount fit check, taken before the reader
-        // scrolled: same raise-only rule as handlePageProgress's initial report.
-        const write = initial
-          ? db.sections.get(sectionId).then(s => {
-              if (percent > (s?.scrollProgress ?? 0)) return db.sections.update(sectionId, { scrollProgress: percent, updatedAt: now })
-            })
-          : db.sections.update(sectionId, { scrollProgress: percent, updatedAt: now })
-        write.catch((err) => {
-          console.error('Failed to save scroll progress:', err)
-          if (!saveErrorShownRef.current) {
-            saveErrorShownRef.current = true
-            toast.warning('Could not save reading position. Your progress may not be preserved.')
-          }
-        })
-        import('@/lib/services/sync-service').then(({ syncService }) => syncService.markDirty(), (err) => reportLazyImportError('sync-service markDirty import', err))
-      }, reportPositionSaveImportError)
-    }, 500)
-  }, [sectionId, reportPositionSaveImportError])
+    const save = () => {
+      scrollDbTimerRef.current = null
+      pendingScrollSaveRef.current = null
+      const now = Date.now()
+      // `initial` is the post-mount fit check, taken before the reader
+      // scrolled: same raise-only rule as handlePageProgress's initial report.
+      // One transaction, so the read-then-write is queued at once (KAN-434).
+      db.transaction('rw', db.sections, async () => {
+        if (initial) {
+          const s = await db.sections.get(sectionId)
+          if (percent <= (s?.scrollProgress ?? 0)) return
+        }
+        await db.sections.update(sectionId, { scrollProgress: percent, updatedAt: now })
+      }).catch((err) => {
+        console.error('Failed to save scroll progress:', err)
+        if (!saveErrorShownRef.current) {
+          saveErrorShownRef.current = true
+          toast.warning('Could not save reading position. Your progress may not be preserved.')
+        }
+      })
+      import('@/lib/services/sync-service').then(({ syncService }) => syncService.markDirty(), (err) => reportLazyImportError('sync-service markDirty import', err))
+    }
+    pendingScrollSaveRef.current = save
+    scrollDbTimerRef.current = setTimeout(save, 500)
+  }, [sectionId])
 
   const handlePageProgress = useCallback((page: number, totalPages: number, scrollPercent: number, initial = false) => {
     setSectionProgress(scrollPercent)
@@ -802,36 +838,43 @@ export default function ReaderPage({ params }: { params: Promise<{ id: string; s
     const ownsScrollProgress = viewMode !== 'side-by-side'
     // Debounce the DB write — pdf-viewer's onPageProgress fires on every native scroll event (30-60/s)
     if (pageDbTimerRef.current) clearTimeout(pageDbTimerRef.current)
-    pageDbTimerRef.current = setTimeout(() => {
-      import('@/lib/db/database').then(({ db }) => {
-        const base = { lastPageViewed: page, updatedAt: Date.now() }
-        // `initial` is the viewer's own post-mount report, taken before the
-        // reader scrolled. Let it raise a stored percent — that is how a
-        // section short enough to fit without scrolling records 100 — but
-        // never let it lower one saved by an earlier session or by text mode.
+    const save = () => {
+      pageDbTimerRef.current = null
+      pendingPageSaveRef.current = null
+      const base = { lastPageViewed: page, updatedAt: Date.now() }
+      // `initial` is the viewer's own post-mount report, taken before the
+      // reader scrolled. Let it raise a stored percent — that is how a
+      // section short enough to fit without scrolling records 100 — but
+      // never let it lower one saved by an earlier session or by text mode.
+      db.transaction('rw', db.sections, async () => {
         const changes = !ownsScrollProgress
-          ? Promise.resolve(base)
+          ? base
           : initial
-            ? db.sections.get(sectionId).then(s =>
+            ? await db.sections.get(sectionId).then(s =>
                 scrollPercent > (s?.scrollProgress ?? 0) ? { ...base, scrollProgress: scrollPercent } : base)
-            : Promise.resolve({ ...base, scrollProgress: scrollPercent })
+            : { ...base, scrollProgress: scrollPercent }
+        await db.sections.update(sectionId, changes)
+      }).catch((err) => {
+        console.error('Failed to save page progress:', err)
+        if (!saveErrorShownRef.current) {
+          saveErrorShownRef.current = true
+          toast.warning('Could not save reading position. Your progress may not be preserved.')
+        }
+      })
+      import('@/lib/services/sync-service').then(({ syncService }) => syncService.markDirty(), (err) => reportLazyImportError('sync-service markDirty import', err))
+    }
+    pendingPageSaveRef.current = save
+    pageDbTimerRef.current = setTimeout(save, 500)
+  }, [sectionId, viewMode])
 
-        changes.then(c => db.sections.update(sectionId, c)).catch((err) => {
-          console.error('Failed to save page progress:', err)
-          if (!saveErrorShownRef.current) {
-            saveErrorShownRef.current = true
-            toast.warning('Could not save reading position. Your progress may not be preserved.')
-          }
-        })
-        import('@/lib/services/sync-service').then(({ syncService }) => syncService.markDirty(), (err) => reportLazyImportError('sync-service markDirty import', err))
-      }, reportPositionSaveImportError)
-    }, 500)
-  }, [sectionId, viewMode, reportPositionSaveImportError])
-
-  // Clear any pending trailing-debounce write on unmount so it can't fire post-navigation.
+  // Leaving the reader unmounts this page. Write any save still waiting on its
+  // debounce instead of dropping it (KAN-434). The transaction opens
+  // synchronously here, so it is queued ahead of the next page's reads.
   useEffect(() => () => {
     if (scrollDbTimerRef.current) clearTimeout(scrollDbTimerRef.current)
     if (pageDbTimerRef.current) clearTimeout(pageDbTimerRef.current)
+    pendingScrollSaveRef.current?.()
+    pendingPageSaveRef.current?.()
   }, [])
 
   const measureTextScroll = useCallback((initial: boolean) => {
