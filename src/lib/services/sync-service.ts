@@ -675,8 +675,15 @@ class SyncService {
     const token = await this.getToken()
     if (!token) throw new Error('Not authenticated — please sign in to upload books.')
 
+    // The backend only reads a ZIP as an EPUB when the part's name or MIME says
+    // so, and browsers leave File.type empty for .epub on systems with no mapping
+    // for it. Naming every upload <title>.pdf left such an EPUB with neither
+    // signal, so it was rejected as "Only PDF and EPUB files are allowed" (KAN-436).
+    const isEpub = file.type === 'application/epub+zip' || (file instanceof File && /\.epub$/i.test(file.name))
+    const part = isEpub && file.type !== 'application/epub+zip' ? new Blob([file], { type: 'application/epub+zip' }) : file
+
     const formData = new FormData()
-    formData.append('file', file, `${title}.pdf`)
+    formData.append('file', part, `${title}.${isEpub ? 'epub' : 'pdf'}`)
     formData.append('title', title)
     if (author) formData.append('author', author)
     if (totalPages) formData.append('totalPages', String(totalPages))

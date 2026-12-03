@@ -2305,6 +2305,61 @@ describe('syncService.uploadBook() — surfacing the server sentence (KAN-322)',
   })
 })
 
+// KAN-436: uploadBook named every file part <title>.pdf. The backend only takes a
+// ZIP as an EPUB when the part's name or MIME says so, and browsers hand .epub
+// files an empty type on systems with no mapping — so those EPUBs carried
+// neither signal and were refused as "Only PDF and EPUB files are allowed".
+describe('syncService.uploadBook() — multipart file part (KAN-436)', () => {
+  const realFetch = globalThis.fetch
+  let sent: File | null
+
+  beforeEach(() => {
+    sent = null
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : (input as Request).url ?? String(input)
+      const json = (b: unknown) => new Response(JSON.stringify(b), { status: 200, headers: { 'content-type': 'application/json' } })
+      if (url === '/api/auth/token') return json({ token: 'fake.jwt.token' })
+      if (url.endsWith('/books/upload')) {
+        sent = (init?.body as FormData).get('file') as File
+        return json({ book: { id: 'rb-1' }, catalogEntry: { id: 'cat-1' } })
+      }
+      throw new Error('Unexpected fetch in test: ' + url)
+    }) as typeof fetch
+  })
+
+  afterEach(() => {
+    globalThis.fetch = realFetch
+    vi.restoreAllMocks()
+  })
+
+  it('names an untyped .epub as an EPUB and types it application/epub+zip', async () => {
+    await syncService.uploadBook(new File(['PK'], 'My Novel.epub', { type: '' }), 'My Novel', '', 0, 'full')
+
+    expect(sent!.name).toBe('My Novel.epub')
+    expect(sent!.type).toBe('application/epub+zip')
+  })
+
+  it('names a typed EPUB as an EPUB even when its file name has no extension', async () => {
+    await syncService.uploadBook(new File(['PK'], 'download', { type: 'application/epub+zip' }), 'Book')
+
+    expect(sent!.name).toBe('Book.epub')
+    expect(sent!.type).toBe('application/epub+zip')
+  })
+
+  it('still sends a PDF as <title>.pdf', async () => {
+    await syncService.uploadBook(new File(['%PDF-1.4'], 'scan.pdf', { type: 'application/pdf' }), 'Scan')
+
+    expect(sent!.name).toBe('Scan.pdf')
+    expect(sent!.type).toBe('application/pdf')
+  })
+
+  it('treats a bare Blob as a PDF, as before', async () => {
+    await syncService.uploadBook(new Blob(['%PDF-1.4']), 'Raw')
+
+    expect(sent!.name).toBe('Raw.pdf')
+  })
+})
+
 // Regression coverage for KAN-350: Download from Cloud stored vocab with the
 // SERVER book id while the book got a fresh local id, so the push filter
 // dropped the row forever and the book-delete cascade never matched it.
