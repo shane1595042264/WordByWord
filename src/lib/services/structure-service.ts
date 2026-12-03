@@ -1,4 +1,5 @@
 import { db } from '@/lib/db/database'
+import type { Book } from '@/lib/db/models'
 
 export interface ChapterStructure {
   title: string
@@ -71,13 +72,25 @@ export class StructureService {
     return local?.serverUpdatedAt ? new Date(local.serverUpdatedAt).toISOString() : undefined
   }
 
-  /** Store the timestamp the save returned so an immediate second save isn't rejected. */
-  private async storeLockToken(bookRemoteId: string, updatedAt: unknown) {
-    if (typeof updatedAt !== 'string') return
-    const ms = new Date(updatedAt).getTime()
-    if (!Number.isFinite(ms)) return
+  /**
+   * Store the timestamp the save returned so an immediate second save isn't rejected,
+   * plus the last-accessed section the server moved onto a new section id. Without the
+   * latter a dirty local row pushes the dead id straight back (KAN-435).
+   */
+  private async storeSaveResult(bookRemoteId: string, data: Record<string, unknown> | undefined) {
     const local = await db.books.where('remoteId').equals(bookRemoteId).first()
-    if (local) await db.books.update(local.id, { serverUpdatedAt: ms })
+    if (!local) return
+    const changes: Partial<Book> = {}
+    const ms = typeof data?.updatedAt === 'string' ? new Date(data.updatedAt).getTime() : NaN
+    if (Number.isFinite(ms)) changes.serverUpdatedAt = ms
+    if (typeof data?.lastAccessedSectionId === 'string') {
+      changes.lastAccessedSectionId = data.lastAccessedSectionId
+      changes.lastAccessedScrollProgress = typeof data.lastAccessedScrollProgress === 'number'
+        ? Math.round(data.lastAccessedScrollProgress * 100) // 0-1 → 0-100
+        : 0
+      changes.lastAccessedWordIndex = typeof data.lastAccessedWordIndex === 'number' ? data.lastAccessedWordIndex : null
+    }
+    if (Object.keys(changes).length > 0) await db.books.update(local.id, changes)
   }
 
   private async putStructure(
@@ -109,7 +122,7 @@ export class StructureService {
       bookRemoteId, chapters, await this.getLockToken(bookRemoteId), token,
     )
     if (!first.stale) {
-      await this.storeLockToken(bookRemoteId, first.data?.updatedAt)
+      await this.storeSaveResult(bookRemoteId, first.data)
       return first.data
     }
 
@@ -124,7 +137,7 @@ export class StructureService {
     const retryToken = await this.getLockToken(bookRemoteId)
     const second = await this.putStructure(bookRemoteId, chapters, retryToken, token)
     if (second.stale) throw new StaleBookError(second.currentUpdatedAt)
-    await this.storeLockToken(bookRemoteId, second.data?.updatedAt)
+    await this.storeSaveResult(bookRemoteId, second.data)
     return second.data
   }
 

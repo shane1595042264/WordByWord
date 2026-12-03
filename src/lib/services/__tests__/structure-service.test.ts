@@ -137,3 +137,46 @@ describe('StructureService.saveStructure() failure copy', () => {
     await expect(new StructureService().saveStructure('remote-1', [{ title: 'A', startPage: 1, endPage: 6 }])).rejects.toThrow('Save failed: 502')
   })
 })
+
+// KAN-435: the save re-creates every section, so the server moves the book's last-accessed
+// pointer to a new id. The local row must take it too, or its next push sends the dead id back.
+describe('StructureService.saveStructure() last-accessed pointer', () => {
+  const realFetch = globalThis.fetch
+  afterEach(() => { globalThis.fetch = realFetch })
+
+  beforeEach(async () => {
+    await db.delete()
+    await db.open()
+    await db.books.add({
+      id: 'local-1', remoteId: 'remote-1', title: 'Book', updatedAt: 5,
+      lastAccessedSectionId: 'old-sec', lastAccessedScrollProgress: 60, lastAccessedWordIndex: 42,
+    } as never)
+  })
+
+  function installPut(body: unknown) {
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : String(input)
+      if (url === '/api/auth/token') return new Response(JSON.stringify({ token: 't' }), { status: 200 })
+      return new Response(JSON.stringify(body), { status: 200 })
+    }) as typeof fetch
+  }
+
+  it('writes the moved pointer onto the local row without touching updatedAt', async () => {
+    installPut({ updatedAt: FRESH, lastAccessedSectionId: 'new-sec', lastAccessedScrollProgress: 0.57, lastAccessedWordIndex: 42 })
+    const { StructureService } = await import('../structure-service')
+    await new StructureService().saveStructure('remote-1', [{ title: 'Ch 1', startPage: 1, endPage: 5 }])
+    expect(await db.books.get('local-1')).toMatchObject({
+      lastAccessedSectionId: 'new-sec', lastAccessedScrollProgress: 57, lastAccessedWordIndex: 42,
+      serverUpdatedAt: new Date(FRESH).getTime(), updatedAt: 5,
+    })
+  })
+
+  it('leaves the pointer alone when the server did not move it', async () => {
+    installPut({ updatedAt: FRESH })
+    const { StructureService } = await import('../structure-service')
+    await new StructureService().saveStructure('remote-1', [{ title: 'Ch 1', startPage: 1, endPage: 5 }])
+    expect(await db.books.get('local-1')).toMatchObject({
+      lastAccessedSectionId: 'old-sec', lastAccessedScrollProgress: 60, lastAccessedWordIndex: 42,
+    })
+  })
+})
