@@ -68,9 +68,9 @@ export function UploadDialog({ onBookImported }: UploadDialogProps) {
       let coverImage: string | null = null
 
       if (isEpub) {
-        // For EPUB, we skip local PDF metadata extraction — the backend will
-        // parse the file and populate the catalog (title/author/cover/chapter
-        // count). Show a reasonable local title while processing.
+        // For EPUB, we skip local PDF metadata extraction — the backend reads
+        // the book's own title/author on upload and the rest (cover/chapter
+        // count) while processing. The file name is only the fallback.
         setStatus('Reading EPUB...')
         title = f.name.replace(/\.epub$/i, '')
         author = ''
@@ -93,6 +93,12 @@ export function UploadDialog({ onBookImported }: UploadDialogProps) {
       setStatus('Uploading to cloud...')
       const { syncService } = await import('@/lib/services/sync-service')
       const uploadResult = await syncService.uploadBook(f, title, author, totalPages, mode)
+      if (isEpub) {
+        // Adopt the name the backend read from the EPUB, or the file name stays
+        // the title for good: the next sync pushes it as customTitle (KAN-437).
+        title = uploadResult.catalogTitle || title
+        author = uploadResult.catalogAuthor || author
+      }
 
       // The backend dedupes per user+catalog and hands back the existing book's
       // id. A second local row sharing that remoteId would push its empty

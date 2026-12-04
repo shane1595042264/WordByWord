@@ -671,7 +671,7 @@ class SyncService {
     author?: string,
     totalPages?: number,
     mode?: string,
-  ): Promise<{ remoteId: string; catalogId: string; coverUrl?: string; jobId?: string }> {
+  ): Promise<{ remoteId: string; catalogId: string; coverUrl?: string; jobId?: string; catalogTitle?: string; catalogAuthor?: string }> {
     const token = await this.getToken()
     if (!token) throw new Error('Not authenticated — please sign in to upload books.')
 
@@ -720,6 +720,8 @@ class SyncService {
       catalogId: data.catalogEntry.id,
       coverUrl: data.catalogEntry.coverUrl || undefined,
       jobId: data.jobId || undefined,
+      catalogTitle: data.catalogEntry.title || undefined,
+      catalogAuthor: data.catalogEntry.author || undefined,
     }
   }
 

@@ -106,3 +106,32 @@ describe('UploadDialog re-upload of a book already in the library (KAN-345)', ()
     expect(toastInfo).not.toHaveBeenCalled()
   })
 })
+
+describe('UploadDialog names a new EPUB after the book, not the file (KAN-437)', () => {
+  beforeEach(async () => {
+    await db.books.clear()
+    uploadBook.mockReset()
+  })
+
+  it('takes the title and author the backend read from the EPUB', async () => {
+    uploadBook.mockResolvedValue({
+      remoteId: 'remote-3', catalogId: 'catalog-3', jobId: 'job-3',
+      catalogTitle: 'Project Hail Mary', catalogAuthor: 'Andy Weir',
+    })
+
+    await uploadEpub()
+
+    expect(uploadBook.mock.calls[0][1]).toBe('book')
+    const [added] = await db.books.toArray()
+    expect(added).toMatchObject({ title: 'Project Hail Mary', author: 'Andy Weir' })
+  })
+
+  it('keeps the file name when the backend has no title for it', async () => {
+    uploadBook.mockResolvedValue({ remoteId: 'remote-4', catalogId: 'catalog-4', jobId: 'job-4' })
+
+    await uploadEpub()
+
+    const [added] = await db.books.toArray()
+    expect(added).toMatchObject({ title: 'book', author: '' })
+  })
+})
