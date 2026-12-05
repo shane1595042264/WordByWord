@@ -1845,12 +1845,14 @@ class SyncService {
             // meant a newer isRead:false could never win (false||true=true),
             // stranding the "Mark as Unread" toolbar action across devices (KAN-240).
             // readAt likewise clears to null when the server cleared it.
+            // scrollProgress too: it is the last position, and Math.max here
+            // turned this device's own scroll-back (pushed, then pulled at the
+            // server's newer stamp) back into the old higher value (KAN-439).
             isRead: ss.isRead as boolean,
             readAt: ss.readAt ? new Date(ss.readAt as string).getTime() : null,
-            scrollProgress: Math.max(
-              local.scrollProgress ?? 0,
-              percentFromServer((ss.scrollProgress as number) ?? 0),
-            ),
+            scrollProgress: ss.scrollProgress != null
+              ? percentFromServer(ss.scrollProgress as number)
+              : local.scrollProgress,
             lastPageViewed: (ss.lastPageViewed as number) ?? local.lastPageViewed,
             extractedText: (ss.extractedText as string) ?? local.extractedText,
             richContent: (ss.richContent as string) ?? local.richContent,

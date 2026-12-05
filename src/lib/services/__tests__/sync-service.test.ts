@@ -806,6 +806,45 @@ describe('syncService.applyServerChanges() — duplicate-id tolerance', () => {
     expect(merged?.isRead).toBe(false)
     expect(merged?.readAt).toBeNull()
   })
+
+  // KAN-439: scrollProgress is the last position, so a newer server row's value
+  // replaces the local one in both directions — including the lower value this
+  // device pushed after scrolling back up, which Math.max raised straight back.
+  it('section merge: a newer server scrollProgress replaces local, lower or higher', async () => {
+    const past = Date.now() - 10_000
+    await db.chapters.add({
+      id: 'ch-scroll', bookId: 'local-book-1', title: 'Ch', order: 0, startPage: 1, endPage: 10, updatedAt: past,
+    } as Parameters<typeof db.chapters.add>[0])
+    const localSection = (id: string, scrollProgress: number) => ({
+      id, chapterId: 'ch-scroll', bookId: 'local-book-1', title: 'Section', order: 0, startPage: 1, endPage: 5,
+      isRead: false, readAt: null, lastPageViewed: null, scrollProgress, extractedText: null, richContent: null,
+      updatedAt: past,
+    } as Parameters<typeof db.sections.add>[0])
+    await db.sections.add(localSection('sec-lower', 80))
+    await db.sections.add(localSection('sec-higher', 10))
+    await db.sections.add(localSection('sec-stale', 10))
+    const serverRow = (id: string, scrollProgress: number, updatedAt: number) => ({
+      id, chapterId: 'ch-scroll', bookId: 'remote-book-1', title: 'Section', sortOrder: 0, startPage: 1, endPage: 5,
+      isRead: false, readAt: null, lastPageViewed: null, scrollProgress, extractedText: null, richContent: null,
+      updatedAt: new Date(updatedAt).toISOString(),
+    })
+
+    await callApply([
+      {
+        sections: [
+          serverRow('sec-lower', 0.1, Date.now()),
+          serverRow('sec-higher', 0.8, Date.now()),
+          // Older than the local row: the local position stands.
+          serverRow('sec-stale', 0.8, past - 1000),
+        ],
+      },
+      new Map([['local-book-1', 'remote-book-1']]),
+    ])
+
+    expect((await db.sections.get('sec-lower'))?.scrollProgress).toBe(10)
+    expect((await db.sections.get('sec-higher'))?.scrollProgress).toBe(80)
+    expect((await db.sections.get('sec-stale'))?.scrollProgress).toBe(10)
+  })
 })
 
 // Regression coverage for KAN-263: the cloud-book download chain must honour the
