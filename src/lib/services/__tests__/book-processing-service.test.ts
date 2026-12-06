@@ -132,4 +132,32 @@ describe('BookProcessingService', () => {
     expect(progress.some((m) => m.startsWith('OCR skipped (Add your own AI key in Settings > AI'))).toBe(true)
     expect(await db.sections.where('bookId').equals(bookId).count()).toBe(3)
   })
+
+  // KAN-441: a failed or cancelled server upload has no chapters. The loop ran
+  // over nothing and then wrote 'complete', so the card lost its Retry.
+  it('does not mark a book with no chapters complete', async () => {
+    await db.books.add({
+      id: 'failed-upload', title: 'Failed', author: '', totalPages: 0, coverImage: null,
+      structureSource: 'native', processingStatus: 'error', createdAt: 0, updatedAt: 1234,
+      lastReadAt: null, lastAccessedSectionId: null, lastAccessedScrollProgress: null,
+      lastAccessedWordIndex: null, completedAt: null, remoteId: 'r1', jobId: 'job-1',
+    } as any)
+    const service = new BookProcessingService()
+
+    await expect(service.processAllChaptersWithAI('failed-upload')).rejects.toThrow('This book has no chapters to process')
+
+    const book = await db.books.get('failed-upload')
+    expect(book?.processingStatus).toBe('error')
+    expect(book?.updatedAt).toBe(1234)
+    expect(calls).toHaveLength(0)
+  })
+
+  it('control: a book with chapters still finishes as complete', async () => {
+    const service = new BookProcessingService()
+    const bookId = await service.importBook(new Blob(['test pdf']), { useNativeTOC: true })
+
+    await service.processAllChaptersWithAI(bookId)
+
+    expect((await db.books.get(bookId))?.processingStatus).toBe('complete')
+  })
 })

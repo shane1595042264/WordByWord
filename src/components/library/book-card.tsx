@@ -10,6 +10,7 @@ import { useProcessingStatus } from '@/hooks/use-processing-status'
 import { ProcessingLogDialog } from './processing-log-dialog'
 import { TypographicCover } from './typographic-cover'
 import { db } from '@/lib/db/database'
+import { retryServerProcessing } from '@/lib/services/processing-retry'
 import { toast } from 'sonner'
 
 interface BookCardProps {
@@ -30,26 +31,6 @@ const STAGE_LABELS: Record<string, string> = {
   cover: 'Generating cover...',
   finalize: 'Finalizing...',
   complete: 'Complete!',
-}
-
-const RETRY_FALLBACK_MESSAGE = 'Failed to retry processing'
-
-/**
- * The API emits two error shapes: `{ error: 'string' }` from the route's own
- * c.json() branches and `{ error: { code, message, status } }` from AppError via
- * the global handler. Read whichever one came back so the user sees the real
- * reason (e.g. a retry that collided with an in-flight job for the same file).
- */
-async function retryErrorMessage(res: Response): Promise<string> {
-  try {
-    const body = await res.json()
-    const err = body?.error
-    if (typeof err === 'string' && err) return err
-    if (typeof err?.message === 'string' && err.message) return err.message
-  } catch {
-    // Non-JSON body (proxy/gateway error page) — fall through to the generic message.
-  }
-  return RETRY_FALLBACK_MESSAGE
 }
 
 export function BookCard({ book, editMode, selected, onToggleSelect, onProcessingComplete }: BookCardProps) {
@@ -324,39 +305,13 @@ export function BookCard({ book, editMode, selected, onToggleSelect, onProcessin
                   if (isRetrying) return
                   setIsRetrying(true)
                   try {
-                    const tokenRes = await fetch('/api/auth/token')
-                    if (!tokenRes.ok) {
-                      toast.error('Session expired - please reload', { duration: 5000 })
-                      return
-                    }
-                    const { token } = await tokenRes.json()
-                    const apiUrl = process.env.NEXT_PUBLIC_API_URL || ''
-                    const res = await fetch(`${apiUrl}/processing/${book.jobId}/retry`, {
-                      method: 'POST',
-                      headers: { Authorization: `Bearer ${token}` },
-                    })
-                    if (res.ok) {
-                      // /retry supersedes the old job and starts a NEW one. Nothing
-                      // else writes books.jobId (sync pulls processingStatus only), so
-                      // without this the card polls, logs and cancels the dead job
-                      // forever (KAN-347). Backend-managed fields only, so no
-                      // updatedAt bump / sync push — same as upload-dialog.tsx.
-                      const body = await res.json().catch(() => null)
-                      if (typeof body?.jobId === 'string') {
-                        await db.books.update(book.id, { processingStatus: 'processing', jobId: body.jobId })
-                        completedRef.current = false
-                      }
+                    const result = await retryServerProcessing(book.id, book.jobId!)
+                    if (result.ok) {
+                      completedRef.current = false
                       onProcessingComplete?.() // refresh to show new processing state
                     } else {
-                      // A retry can lose to another user already processing the
-                      // same (content-addressed) file. The server explains that
-                      // in the body — a generic toast would leave the user
-                      // thinking the book is permanently broken (KAN-302).
-                      toast.error(await retryErrorMessage(res), { duration: 5000 })
+                      toast.error(result.message, { duration: 5000 })
                     }
-                  } catch (err) {
-                    toast.error(RETRY_FALLBACK_MESSAGE, { duration: 5000 })
-                    console.error('Retry processing error:', err)
                   } finally {
                     setIsRetrying(false)
                   }

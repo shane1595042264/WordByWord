@@ -12,6 +12,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { useBookDetail } from '@/hooks/use-book-detail'
 import { ProgressDrilldown } from '@/components/dashboard/progress-drilldown'
 import { ProcessButton } from '@/components/dashboard/process-button'
+import { retryServerProcessing } from '@/lib/services/processing-retry'
 import { attachSectionsToChapters, buildChaptersFromDividers } from '@/components/dashboard/chapter-accordion'
 import type { Divider } from '@/components/editor/page-strip-editor'
 
@@ -25,6 +26,7 @@ export default function BookDashboardPage({ params }: { params: Promise<{ id: st
   const [generatingCover, setGeneratingCover] = useState(false)
   const [showChapterEditor, setShowChapterEditor] = useState(false)
   const [coverError, setCoverError] = useState(false)
+  const [retrying, setRetrying] = useState(false)
 
   // Reset cover error state when the URL changes so sync recoveries re-attempt the load
   useEffect(() => {
@@ -62,6 +64,21 @@ export default function BookDashboardPage({ params }: { params: Promise<{ id: st
   useEffect(() => {
     handleGenerateCoverRef.current = handleGenerateCover
   }, [handleGenerateCover])
+
+  const handleRetryProcessing = useCallback(async () => {
+    if (!book?.jobId || retrying) return
+    setRetrying(true)
+    try {
+      const result = await retryServerProcessing(book.id, book.jobId)
+      if (result.ok) {
+        refresh()
+      } else {
+        toast.error(result.message, { duration: 5000 })
+      }
+    } finally {
+      setRetrying(false)
+    }
+  }, [book, retrying, refresh])
 
   const startEditing = useCallback(() => {
     if (!book) return
@@ -334,7 +351,22 @@ export default function BookDashboardPage({ params }: { params: Promise<{ id: st
               </Button>
             )
           })()}
-          {book.processingStatus !== 'complete' && (
+          {/* A failed or running server job owns this book, and a failed or
+              cancelled one has no chapters: the client-side AI run would loop
+              over nothing and mark it 'complete', losing the server Retry for
+              good (KAN-441). Offer the server Retry, and the client-side run only
+              when there are chapters for it to process. */}
+          {book.jobId && book.processingStatus === 'error' && (
+            <div className="mt-5 space-y-2">
+              <p className="text-sm text-destructive">Processing failed.</p>
+              <Button onClick={handleRetryProcessing} disabled={retrying} variant="secondary">
+                {retrying ? 'Retrying...' : 'Retry processing'}
+              </Button>
+            </div>
+          )}
+          {book.jobId && book.processingStatus === 'processing' ? (
+            <p className="mt-5 text-sm text-muted-foreground">Processing on the server...</p>
+          ) : book.processingStatus !== 'complete' && book.chapters.length > 0 && (
             <ProcessButton bookId={book.id} totalChapters={book.chapters.length} onComplete={refresh} />
           )}
         </div>

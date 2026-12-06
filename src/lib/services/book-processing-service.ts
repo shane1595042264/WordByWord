@@ -260,6 +260,12 @@ export class BookProcessingService {
     priorityChapterId?: string,
   ): Promise<void> {
     const chapters = await db.chapters.where('bookId').equals(bookId).sortBy('order')
+    // A failed or cancelled server upload has no chapters. Looping over none and
+    // then writing 'complete' turned it into an empty book and hid the card's
+    // server Retry for good (KAN-441). Leave the status alone and say why.
+    if (chapters.length === 0) {
+      throw new Error('This book has no chapters to process')
+    }
 
     try {
       if (priorityChapterId) {
