@@ -212,6 +212,32 @@ export function ChapterAccordion({ bookId, chapters, pdfBlob, bookRemoteId, tota
 
   const query = (searchQuery || '').trim().toLowerCase()
   const isSearching = query.length > 0
+
+  // Every match opens while searching, but the user can still collapse one. Those
+  // collapses live apart from expandedChapter/expandedGroup, so they never leak into
+  // the accordion left behind when the search is cleared, and a new query (or a
+  // cleared one) opens every match again (KAN-440).
+  const [searchCollapsed, setSearchCollapsed] = useState<{ query: string; ids: ReadonlySet<string> }>(
+    () => ({ query, ids: new Set() })
+  )
+  if (searchCollapsed.query !== query) setSearchCollapsed({ query, ids: new Set() })
+  const toggleSearchCollapsed = (id: string) => setSearchCollapsed(prev => {
+    const ids = new Set(prev.query === query ? prev.ids : [])
+    if (!ids.delete(id)) ids.add(id)
+    return { query, ids }
+  })
+  const isChapterExpanded = (id: string) =>
+    isSearching ? !searchCollapsed.ids.has(`c:${id}`) : expandedChapter === id
+  const toggleChapter = (id: string) => {
+    if (isSearching) toggleSearchCollapsed(`c:${id}`)
+    else setExpandedChapter(expandedChapter === id ? null : id)
+  }
+  const isGroupExpanded = (key: string) =>
+    isSearching ? !searchCollapsed.ids.has(`g:${key}`) : expandedGroup === key
+  const toggleGroup = (key: string) => {
+    if (isSearching) toggleSearchCollapsed(`g:${key}`)
+    else setExpandedGroup(expandedGroup === key ? null : key)
+  }
   const groups = useMemo(() => buildChapterGroups(chapters), [chapters])
 
   // If no nesting needed (no > in any title), render flat like before. Read this off
@@ -330,8 +356,8 @@ export function ChapterAccordion({ bookId, chapters, pdfBlob, bookRemoteId, tota
       <div className="space-y-2">
         {filteredChapters.map(chapter => (
           <FlatChapter key={chapter.id} bookId={bookId} chapter={chapter}
-            expanded={isSearching || expandedChapter === chapter.id}
-            onToggle={() => setExpandedChapter(expandedChapter === chapter.id ? null : chapter.id)}
+            expanded={isChapterExpanded(chapter.id)}
+            onToggle={() => toggleChapter(chapter.id)}
             canDivide={!!pdfBlob && !!bookRemoteId}
             onDivide={() => setDividingChapter(chapter)}
             searchQuery={query}
@@ -349,7 +375,7 @@ export function ChapterAccordion({ bookId, chapters, pdfBlob, bookRemoteId, tota
     <div className="space-y-2">
       {divideDialog}
       {filteredGroups.map(group => {
-        const isGroupExpanded = isSearching || expandedGroup === group.key
+        const groupExpanded = isGroupExpanded(group.key)
         const isSingleChapter = group.chapters.length === 1 && group.chapters[0].title === group.title
         const childQuery = group.titleOnlyMatch ? '' : query
 
@@ -357,8 +383,8 @@ export function ChapterAccordion({ bookId, chapters, pdfBlob, bookRemoteId, tota
           // Standalone chapter — render flat
           return (
             <FlatChapter key={group.key} bookId={bookId} chapter={group.chapters[0]}
-              expanded={isSearching || expandedChapter === group.chapters[0].id}
-              onToggle={() => setExpandedChapter(expandedChapter === group.chapters[0].id ? null : group.chapters[0].id)}
+              expanded={isChapterExpanded(group.chapters[0].id)}
+              onToggle={() => toggleChapter(group.chapters[0].id)}
               canDivide={!!pdfBlob && !!bookRemoteId}
               onDivide={() => setDividingChapter(group.chapters[0])}
               searchQuery={query}
@@ -370,12 +396,12 @@ export function ChapterAccordion({ bookId, chapters, pdfBlob, bookRemoteId, tota
           <div key={group.key} className="border rounded-lg">
             {/* Group header */}
             <button
-              onClick={() => setExpandedGroup(isGroupExpanded ? null : group.key)}
-              aria-expanded={isGroupExpanded}
+              onClick={() => toggleGroup(group.key)}
+              aria-expanded={groupExpanded}
               className="w-full flex items-center justify-between p-4 hover:bg-muted/50 transition-colors"
             >
               <div className="flex items-center gap-3">
-                <ChevronRightIcon className={`size-4 shrink-0 text-muted-foreground transition-transform ${isGroupExpanded ? 'rotate-90' : ''}`} aria-hidden="true" />
+                <ChevronRightIcon className={`size-4 shrink-0 text-muted-foreground transition-transform ${groupExpanded ? 'rotate-90' : ''}`} aria-hidden="true" />
                 <span className="text-sm font-semibold">
                   {isSearching ? <HighlightText text={group.title} query={query} /> : group.title}
                 </span>
@@ -390,12 +416,12 @@ export function ChapterAccordion({ bookId, chapters, pdfBlob, bookRemoteId, tota
             </button>
 
             {/* Child chapters */}
-            {isGroupExpanded && (
+            {groupExpanded && (
               <div className="px-3 pb-3 space-y-1">
                 {group.chapters.map(chapter => (
                   <FlatChapter key={chapter.id} bookId={bookId} chapter={chapter} nested
-                    expanded={isSearching || expandedChapter === chapter.id}
-                    onToggle={() => setExpandedChapter(expandedChapter === chapter.id ? null : chapter.id)}
+                    expanded={isChapterExpanded(chapter.id)}
+                    onToggle={() => toggleChapter(chapter.id)}
                     canDivide={!!pdfBlob && !!bookRemoteId}
                     onDivide={() => setDividingChapter(chapter)}
                     searchQuery={childQuery}
