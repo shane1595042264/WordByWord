@@ -21,12 +21,15 @@ interface BookCardProps {
   onProcessingComplete?: () => void
 }
 
+// Keyed by the stage names nibble-api's processing pipeline sends (KAN-442).
 const STAGE_LABELS: Record<string, string> = {
   download: 'Downloading...',
   metadata: 'Reading metadata...',
-  outline: 'Parsing TOC...',
+  toc: 'Parsing TOC...',
+  parse: 'Parsing EPUB...',
   structure: 'Building structure...',
-  extract_text: 'Extracting text...',
+  text_extraction: 'Extracting text...',
+  mathpix: 'Reading equations...',
   ocr: 'Running OCR...',
   cover: 'Generating cover...',
   finalize: 'Finalizing...',
