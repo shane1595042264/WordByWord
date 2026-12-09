@@ -55,6 +55,26 @@ describe('BookRepository', () => {
     expect((await db.vocabulary.get('v3'))?.word).toBe('baz')
   })
 
+  // KAN-443: a book push only carries the fields this device changed, keyed off these markers.
+  it('marks a rename as a title change and a read as a position change, not the other way round', async () => {
+    const book = await repo.create({ title: 'Old', author: 'A', totalPages: 10, pdfBlob: new Blob(['a']) })
+
+    await repo.updateLastAccessed(book.id, 'sec-1', 40, 3)
+    let row = await db.books.get(book.id)
+    expect(row?.positionUpdatedAt).toBe(row?.updatedAt)
+    expect(row?.titleUpdatedAt).toBeUndefined()
+
+    await new Promise((r) => setTimeout(r, 2))
+    await repo.updateDetails(book.id, { title: 'New' })
+    const renamed = await db.books.get(book.id)
+    expect(renamed?.titleUpdatedAt).toBe(renamed?.updatedAt)
+    expect(renamed?.positionUpdatedAt).toBe(row?.positionUpdatedAt)
+
+    await repo.updateDetails(book.id, { author: 'B' })
+    row = await db.books.get(book.id)
+    expect(row?.titleUpdatedAt).toBe(renamed?.titleUpdatedAt) // an author edit is not a rename
+  })
+
   // Regression coverage for KAN-323: PUT /books/:id/metadata writes the SHARED
   // book_catalog row, so a personal rename used to rename the book for every other
   // user holding the same file_hash (and rewrote the Marketplace listing + the fuzzy

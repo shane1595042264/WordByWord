@@ -159,10 +159,13 @@ export class BookProcessingService {
       const pdfFile = new File([blob], `${metadata.title}.pdf`, { type: 'application/pdf' })
       const uploadResult = await syncService.uploadBook(pdfFile, metadata.title, metadata.author, metadata.totalPages)
       if (uploadResult) {
+        const now = Date.now()
         const updateData: Partial<Book> = {
           remoteId: uploadResult.remoteId,
           catalogId: uploadResult.catalogId,
-          updatedAt: Date.now(),
+          updatedAt: now,
+          // The upload leaves books.custom_title empty; the sync below names it.
+          titleUpdatedAt: now,
         }
         // If backend found a Google Books cover, use it (better quality than PDF page 1)
         if (uploadResult.coverUrl) {

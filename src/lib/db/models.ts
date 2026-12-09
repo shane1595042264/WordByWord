@@ -27,6 +27,19 @@ export interface Book {
    * Undefined until the first sync after the KAN-304 deploy. Not indexed.
    */
   serverUpdatedAt?: number
+  /**
+   * When THIS device last changed `title` (rename, or the upload that first linked the
+   * row to its server id), in ms. A book push only carries customTitle when this is
+   * past the push cursor, so a device that is merely reading can't send its stale
+   * title with a newer updatedAt over a rename made elsewhere (KAN-443). Not indexed.
+   */
+  titleUpdatedAt?: number
+  /**
+   * When THIS device last wrote lastReadAt / lastAccessed*, in ms. Same rule for the
+   * reading-position fields, so a rename can't roll back another device's Continue
+   * Reading position (KAN-443). Undefined on rows from before it; lastReadAt stands in.
+   */
+  positionUpdatedAt?: number
   remoteId?: string
   catalogId?: string
   jobId?: string

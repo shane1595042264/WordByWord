@@ -130,6 +130,8 @@ export function UploadDialog({ onBookImported }: UploadDialogProps) {
           processingStatus: uploadResult.jobId ? 'processing' : 'complete',
           createdAt: now,
           updatedAt: now,
+          // The upload leaves books.custom_title empty; the first push names it.
+          titleUpdatedAt: now,
           lastReadAt: null,
           lastAccessedSectionId: null,
           lastAccessedScrollProgress: null,

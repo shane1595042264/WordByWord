@@ -873,7 +873,7 @@ class SyncService {
       // Transform — only entities whose parent book has a remoteId
       const syncBooks = dirtyBooks
         .filter(b => b.remoteId)
-        .map(b => this.bookToSync(b))
+        .map(b => this.bookToSync(b, pushSinceMs))
 
       const syncChapters = dirtyChapters
         .filter(ch => bookRemoteIdMap.has(ch.bookId))
@@ -1046,7 +1046,13 @@ class SyncService {
         }
         for (const remoteId of failedBookIds) {
           const localId = remoteToLocalBook.get(remoteId)
-          if (localId) await db.books.update(localId, { updatedAt: bumpedAt })
+          const local = localId ? await db.books.get(localId) : undefined
+          if (!local) continue
+          // The field markers go too, or the retry would leave out the title/position it owes.
+          const bump: Partial<Book> = { updatedAt: bumpedAt }
+          if (this.titleDirty(local, pushSinceMs)) bump.titleUpdatedAt = bumpedAt
+          if (this.positionDirty(local, pushSinceMs)) bump.positionUpdatedAt = bumpedAt
+          await db.books.update(local.id, bump)
         }
         for (const id of failedChapterIds) {
           await db.chapters.update(id, { updatedAt: bumpedAt })
@@ -1585,20 +1591,37 @@ class SyncService {
 
   // ── Transforms: Local → Backend ──────────────────────────────
 
-  private bookToSync(book: Book): Record<string, unknown> {
+  private bookToSync(book: Book, pushSinceMs: number): Record<string, unknown> {
     // structureSource and processingStatus are backend-managed — the server rejects
     // client writes on these, and they already flow server→client via applyServerChanges.
     // coverImage stays local: it is usually a page-1 PNG data: URL rendered on this
     // device, far too large to push on every sync or store in books.cover_url.
-    return {
+    //
+    // The server applies a newer book push to every field it carries, so only the
+    // fields THIS device changed since the last push go up; an absent field keeps its
+    // server value. Sending them all let a device that was only reading revert a
+    // rename made elsewhere, and a rename revert another device's position (KAN-443).
+    const out: Record<string, unknown> = {
       id: book.remoteId,
-      customTitle: book.title,
-      lastReadAt: book.lastReadAt ? new Date(book.lastReadAt).toISOString() : null,
-      lastAccessedSectionId: book.lastAccessedSectionId ?? null,
-      lastAccessedScrollProgress: (book.lastAccessedScrollProgress ?? 0) / 100, // 0-100 → 0-1
-      lastAccessedWordIndex: book.lastAccessedWordIndex ?? null,
       updatedAt: new Date(book.updatedAt).toISOString(),
     }
+    if (this.titleDirty(book, pushSinceMs)) out.customTitle = book.title
+    if (this.positionDirty(book, pushSinceMs)) {
+      out.lastReadAt = book.lastReadAt ? new Date(book.lastReadAt).toISOString() : null
+      out.lastAccessedSectionId = book.lastAccessedSectionId ?? null
+      out.lastAccessedScrollProgress = (book.lastAccessedScrollProgress ?? 0) / 100 // 0-100 → 0-1
+      out.lastAccessedWordIndex = book.lastAccessedWordIndex ?? null
+    }
+    return out
+  }
+
+  // An epoch cursor (first push from this browser, Force Upload) sends every field.
+  private titleDirty(book: Book, pushSinceMs: number): boolean {
+    return pushSinceMs <= 0 || (book.titleUpdatedAt ?? 0) > pushSinceMs
+  }
+
+  private positionDirty(book: Book, pushSinceMs: number): boolean {
+    return pushSinceMs <= 0 || (book.positionUpdatedAt ?? book.lastReadAt ?? 0) > pushSinceMs
   }
 
   // Pages are 1-based; 0 is the local stand-in for the server's NULL page (the

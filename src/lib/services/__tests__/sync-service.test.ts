@@ -1926,6 +1926,7 @@ describe('sync push — only rows changed since the last push go up', () => {
   let server: { books: Record<string, unknown>[]; chapters: Record<string, unknown>[]; sections: Record<string, unknown>[] }
   let syncedAt: string
   let duringRequest: (() => Promise<void>) | null
+  let failBookIds: string[]
 
   function installFetch() {
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -1940,7 +1941,7 @@ describe('sync push — only rows changed since the last push go up', () => {
         return json({
           syncedAt,
           serverChanges: { books: all ? server.books : [], chapters: all ? server.chapters : [], sections: all ? server.sections : [], vocabulary: [], settings: null },
-          failedEntities: { books: [], chapters: [], sections: [], vocabulary: [] },
+          failedEntities: { books: failBookIds.splice(0), chapters: [], sections: [], vocabulary: [] },
         })
       }
       // EPUB → no blob download needed for the cloud-only book path.
@@ -1978,6 +1979,7 @@ describe('sync push — only rows changed since the last push go up', () => {
     server = { books: [], chapters: [], sections: [] }
     syncedAt = new Date().toISOString()
     duringRequest = null
+    failBookIds = []
     internals().token = null
     internals().tokenExp = 0
     installFetch()
@@ -2150,14 +2152,17 @@ describe('sync push — only rows changed since the last push go up', () => {
     reload()
     await syncService.sync()
     const readAt = Date.parse('2026-09-16T18:00:00.000Z')
+    const editedAt = Date.now() + 1
     await db.books.update('local-book-1', {
       title: 'Renamed',
+      titleUpdatedAt: editedAt,
       coverImage: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAA',
       lastReadAt: readAt,
       lastAccessedSectionId: 'sec-2',
       lastAccessedScrollProgress: 42,
       lastAccessedWordIndex: 7,
-      updatedAt: Date.now() + 1,
+      positionUpdatedAt: editedAt,
+      updatedAt: editedAt,
     })
     reload()
     await syncService.sync()
@@ -2173,6 +2178,74 @@ describe('sync push — only rows changed since the last push go up', () => {
       lastAccessedWordIndex: 7,
     })
     expect(books[0]).not.toHaveProperty('coverUrl')
+  })
+
+  // KAN-443: the server applies a newer book push to every field it carries, so a
+  // device that is only reading must not send its stale title over a rename made
+  // elsewhere, and a rename must not send a stale position over another device's.
+  it('a reading-only book push leaves out the title', async () => {
+    await seedSyncedLibrary()
+    reload()
+    await syncService.sync()
+    const now = Date.now() + 1
+    await db.books.update('local-book-1', {
+      lastReadAt: now, lastAccessedSectionId: 'sec-2', lastAccessedScrollProgress: 30, lastAccessedWordIndex: 4,
+      positionUpdatedAt: now, updatedAt: now,
+    })
+    reload()
+    await syncService.sync()
+
+    const books = pushes[1].changes.books as Record<string, unknown>[]
+    expect(books).toHaveLength(1)
+    expect(books[0]).not.toHaveProperty('customTitle')
+    expect(books[0]).toMatchObject({ lastAccessedSectionId: 'sec-2', lastAccessedScrollProgress: 0.3, lastAccessedWordIndex: 4 })
+  })
+
+  it('a rename-only book push leaves out the reading position', async () => {
+    await seedSyncedLibrary()
+    await db.books.update('local-book-1', { lastReadAt: OLD, lastAccessedSectionId: 'sec-1', positionUpdatedAt: OLD })
+    reload()
+    await syncService.sync()
+    const now = Date.now() + 1
+    await db.books.update('local-book-1', { title: 'Renamed', titleUpdatedAt: now, updatedAt: now })
+    reload()
+    await syncService.sync()
+
+    const books = pushes[1].changes.books as Record<string, unknown>[]
+    expect(books).toHaveLength(1)
+    expect(books[0]).toMatchObject({ id: 'remote-book-1', customTitle: 'Renamed' })
+    for (const k of ['lastReadAt', 'lastAccessedSectionId', 'lastAccessedScrollProgress', 'lastAccessedWordIndex']) {
+      expect(books[0]).not.toHaveProperty(k)
+    }
+  })
+
+  it('a book push the server failed retries with the title it still owes', async () => {
+    await seedSyncedLibrary()
+    reload()
+    await syncService.sync()
+    const now = Date.now() + 1
+    await db.books.update('local-book-1', { title: 'Renamed', titleUpdatedAt: now, updatedAt: now })
+    failBookIds = ['remote-book-1']
+    reload()
+    await syncService.sync()
+    reload()
+    await syncService.sync()
+
+    expect((pushes[1].changes.books as Record<string, unknown>[])[0]).toMatchObject({ customTitle: 'Renamed' })
+    const retried = pushes[2].changes.books as Record<string, unknown>[]
+    expect(retried).toHaveLength(1)
+    expect(retried[0]).toMatchObject({ customTitle: 'Renamed' })
+    expect(retried[0]).not.toHaveProperty('lastAccessedSectionId')
+  })
+
+  it('forceUpload() still sends every book field', async () => {
+    await seedSyncedLibrary()
+    reload()
+    await syncService.sync()
+    await syncService.forceUpload()
+
+    const books = pushes[1].changes.books as Record<string, unknown>[]
+    expect(books[0]).toMatchObject({ customTitle: 'Book', lastAccessedSectionId: null, lastAccessedScrollProgress: 0 })
   })
 })
 

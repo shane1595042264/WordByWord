@@ -44,7 +44,8 @@ export class BookRepository {
   }
 
   async updateLastRead(id: string): Promise<void> {
-    await db.books.update(id, { lastReadAt: Date.now(), updatedAt: Date.now() })
+    const now = Date.now()
+    await db.books.update(id, { lastReadAt: now, positionUpdatedAt: now, updatedAt: now })
     syncService.markDirty()
   }
 
@@ -55,12 +56,14 @@ export class BookRepository {
     scrollProgress: number,
     wordIndex: number | null,
   ): Promise<void> {
+    const now = Date.now()
     await db.books.update(bookId, {
       lastAccessedSectionId: sectionId,
       lastAccessedScrollProgress: scrollProgress,
       lastAccessedWordIndex: wordIndex,
-      lastReadAt: Date.now(),
-      updatedAt: Date.now(),
+      lastReadAt: now,
+      positionUpdatedAt: now,
+      updatedAt: now,
     })
     syncService.markDirty()
   }
@@ -82,7 +85,10 @@ export class BookRepository {
   ): Promise<{ backendSyncFailed: boolean }> {
     // Update local Dexie DB immediately
     const update: Partial<Book> = { updatedAt: Date.now() }
-    if (data.title !== undefined) update.title = data.title
+    if (data.title !== undefined) {
+      update.title = data.title
+      update.titleUpdatedAt = update.updatedAt
+    }
     if (data.author !== undefined) update.author = data.author
     if (data.coverImage !== undefined) update.coverImage = data.coverImage
     await db.books.update(id, update)
