@@ -1731,6 +1731,8 @@ class SyncService {
     token?: string,
     signal?: AbortSignal,
   ) {
+    // Still this sync's push cursor: it only advances after the pull is applied.
+    const pushSinceMs = this.readPushCursor()
     const remoteToLocal = new Map<string, string>()
     for (const [localId, remoteId] of bookRemoteIdMap) {
       remoteToLocal.set(remoteId, localId)
@@ -1769,6 +1771,12 @@ class SyncService {
           lastAccessedWordIndex: (sb.lastAccessedWordIndex as number) ?? local.lastAccessedWordIndex,
           updatedAt: serverUpdated,
         })
+      } else if (sb.customTitle && sb.customTitle !== local.title && !this.titleDirty(local, pushSinceMs)) {
+        // Unless this device has a rename it hasn't pushed, the server's title is the
+        // current one. A device that kept reading after a rename elsewhere has a newer
+        // updatedAt than the server row, so the gate above never let the rename in (KAN-443).
+        // No updatedAt bump: this is the server's own value, not a local edit.
+        await db.books.update(localId, { title: sb.customTitle as string })
       }
       // Must run after the update above, which writes the stale local.coverImage back.
       if (token && serverProcessingStatus === 'complete' && local.format === 'epub' && !local.totalPages) {

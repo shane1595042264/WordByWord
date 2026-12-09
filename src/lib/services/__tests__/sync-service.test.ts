@@ -2238,6 +2238,36 @@ describe('sync push — only rows changed since the last push go up', () => {
     expect(retried[0]).not.toHaveProperty('lastAccessedSectionId')
   })
 
+  it('a device that kept reading still takes a rename made elsewhere', async () => {
+    await seedSyncedLibrary()
+    reload()
+    await syncService.sync()
+    // Read after the rename landed: local updatedAt is newer than the server row's.
+    const now = Date.now() + 1
+    await db.books.update('local-book-1', { lastAccessedSectionId: 'sec-2', positionUpdatedAt: now, updatedAt: now })
+    server.books[0] = { ...server.books[0], customTitle: 'Renamed elsewhere' }
+    reload()
+    await syncService.sync()
+
+    expect((pushes[1].changes.books as Record<string, unknown>[])[0]).not.toHaveProperty('customTitle')
+    const local = await db.books.get('local-book-1')
+    expect(local).toMatchObject({ title: 'Renamed elsewhere', lastAccessedSectionId: 'sec-2', updatedAt: now })
+  })
+
+  it('a rename this device has not pushed yet is not overwritten by the server title', async () => {
+    await seedSyncedLibrary()
+    reload()
+    await syncService.sync()
+    const now = Date.now() + 1
+    await db.books.update('local-book-1', { title: 'Mine', titleUpdatedAt: now, updatedAt: now })
+    server.books[0] = { ...server.books[0], customTitle: 'Renamed elsewhere' }
+    failBookIds = ['remote-book-1'] // the push did not land
+    reload()
+    await syncService.sync()
+
+    expect((await db.books.get('local-book-1'))?.title).toBe('Mine')
+  })
+
   it('forceUpload() still sends every book field', async () => {
     await seedSyncedLibrary()
     reload()
