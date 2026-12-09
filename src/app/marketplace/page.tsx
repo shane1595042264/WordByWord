@@ -10,6 +10,7 @@ import { TypographicCover } from '@/components/library/typographic-cover'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
+import { syncService } from '@/lib/services/sync-service'
 
 interface CatalogEntry {
   id: string
@@ -144,7 +145,10 @@ export default function MarketplacePage() {
       if (data.alreadyExists) {
         setMessage('Book already in your library')
       } else {
-        setMessage('Book added to your library! Go to Settings > Cloud Sync > Download from Cloud to get it locally.')
+        // The server is now processing the book (KAN-444). A normal sync pulls
+        // cloud-only books down, so start one rather than waiting for the next.
+        syncService.syncNow()
+        setMessage('Book added to your library. It is being processed and will appear there shortly.')
       }
     } catch {
       setMessage('Failed to add book')
