@@ -3,6 +3,7 @@ import { db } from '../db/database'
 import type { Book, Chapter, Section, VocabEntry } from '../db/models'
 import { SettingsService, type SyncedSettings } from './settings-service'
 import { capVocabContext } from './translation-context'
+import { capBookField } from '../book-field-limits'
 
 const SYNC_DEBOUNCE_MS = 30_000
 /**
@@ -1605,7 +1606,9 @@ class SyncService {
       id: book.remoteId,
       updatedAt: new Date(book.updatedAt).toISOString(),
     }
-    if (this.titleDirty(book, pushSinceMs)) out.customTitle = book.title
+    // Capped so a title stored over the server bound drains instead of failing the
+    // whole row, position included, on every sync (KAN-445).
+    if (this.titleDirty(book, pushSinceMs)) out.customTitle = capBookField(book.title)
     if (this.positionDirty(book, pushSinceMs)) {
       out.lastReadAt = book.lastReadAt ? new Date(book.lastReadAt).toISOString() : null
       out.lastAccessedSectionId = book.lastAccessedSectionId ?? null
@@ -1675,8 +1678,8 @@ class SyncService {
       // instead of failing and re-queuing on every sync.
       contextSentence: v.contextSentence != null ? capVocabContext(v.contextSentence, v.word) : null,
       explanation: v.explanation ?? null,
-      bookTitle: v.bookTitle ?? null,
-      sectionTitle: v.sectionTitle ?? null,
+      bookTitle: v.bookTitle != null ? capBookField(v.bookTitle) : null,
+      sectionTitle: v.sectionTitle != null ? capBookField(v.sectionTitle) : null,
       page: v.pageNumber ?? null,
       reviewCount: v.reviewCount ?? 0,
       lastReviewedAt: v.lastReviewedAt ? new Date(v.lastReviewedAt).toISOString() : null,

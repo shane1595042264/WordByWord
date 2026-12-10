@@ -1908,6 +1908,26 @@ describe('sync push — vocab contextSentence is capped to the server bound', ()
   })
 })
 
+describe('sync push — vocab book/section titles are capped to the server bound (KAN-445)', () => {
+  type Internals = { vocabToSync: (v: VocabEntry, m: Map<string, string>) => Record<string, unknown> }
+  const vocabToSync = (v: VocabEntry) => (syncService as unknown as Internals).vocabToSync(v, new Map())
+  const row = (bookTitle: string, sectionTitle: string): VocabEntry => ({
+    id: 'v-title', word: 'gato', pronunciation: '', translation: 't', targetLanguage: 'en', contextSentence: '',
+    explanation: null, bookTitle, sectionTitle, pageNumber: 0, reviewCount: 0,
+    lastReviewedAt: null, createdAt: 0, updatedAt: 0,
+  })
+
+  it('serializes a 600-char bookTitle and sectionTitle at 500', () => {
+    const out = vocabToSync(row('B'.repeat(600), 'S'.repeat(600)))
+    expect(out.bookTitle).toBe('B'.repeat(500))
+    expect(out.sectionTitle).toBe('S'.repeat(500))
+  })
+
+  it('pushes titles within the bound unchanged', () => {
+    expect(vocabToSync(row('Cien años', 'Uno'))).toMatchObject({ bookTitle: 'Cien años', sectionTitle: 'Uno' })
+  })
+})
+
 // Every page load re-uploaded the entire library (prod: "sync:push: 13 books,
 // 354 chapters, 1434 sections" on a reload with nothing edited). Two causes:
 // the init sync reused its epoch PULL cursor as the PUSH dirty-window, and
@@ -2266,6 +2286,24 @@ describe('sync push — only rows changed since the last push go up', () => {
     await syncService.sync()
 
     expect((await db.books.get('local-book-1'))?.title).toBe('Mine')
+  })
+
+  // KAN-445: /sync rejects a customTitle over 500 chars with the whole row, position
+  // included, and the client re-queued the same row on every sync.
+  it('a title stored over the server bound is pushed capped, with its position', async () => {
+    await seedSyncedLibrary()
+    reload()
+    await syncService.sync()
+    const now = Date.now() + 1
+    await db.books.update('local-book-1', {
+      title: 'T'.repeat(600), titleUpdatedAt: now,
+      lastAccessedSectionId: 'sec-2', positionUpdatedAt: now, updatedAt: now,
+    })
+    reload()
+    await syncService.sync()
+
+    const books = pushes[1].changes.books as Record<string, unknown>[]
+    expect(books[0]).toMatchObject({ customTitle: 'T'.repeat(500), lastAccessedSectionId: 'sec-2' })
   })
 
   it('forceUpload() still sends every book field', async () => {

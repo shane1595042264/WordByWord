@@ -13,6 +13,7 @@ import { useBookDetail } from '@/hooks/use-book-detail'
 import { ProgressDrilldown } from '@/components/dashboard/progress-drilldown'
 import { ProcessButton } from '@/components/dashboard/process-button'
 import { retryServerProcessing } from '@/lib/services/processing-retry'
+import { BOOK_FIELD_MAX, capBookField } from '@/lib/book-field-limits'
 import { attachSectionsToChapters, buildChaptersFromDividers } from '@/components/dashboard/chapter-accordion'
 import type { Divider } from '@/components/editor/page-strip-editor'
 
@@ -96,8 +97,10 @@ export default function BookDashboardPage({ params }: { params: Promise<{ id: st
     // Only send fields that actually changed: passing an unchanged author fired the
     // catalog PUT on every rename, so an offline rename showed a false failure.
     const changes: { title?: string; author?: string } = {}
-    const title = editTitle.trim() || book.title
-    const author = editAuthor.trim()
+    // Capped to the server bound: an over-cap title was rejected by /sync on every
+    // push, wedging the book's position sync (KAN-445).
+    const title = capBookField(editTitle.trim() || book.title)
+    const author = capBookField(editAuthor.trim())
     if (title !== book.title) changes.title = title
     if (author !== book.author) changes.author = author
     if (Object.keys(changes).length === 0) {
@@ -270,6 +273,7 @@ export default function BookDashboardPage({ params }: { params: Promise<{ id: st
                 value={editTitle}
                 onChange={e => setEditTitle(e.target.value)}
                 placeholder="Book title"
+                maxLength={BOOK_FIELD_MAX}
                 aria-label="Book title"
                 className="font-display text-3xl font-semibold tracking-tight bg-transparent border-b-2 border-primary outline-none pb-1 w-full"
                 autoFocus
@@ -280,6 +284,7 @@ export default function BookDashboardPage({ params }: { params: Promise<{ id: st
                 value={editAuthor}
                 onChange={e => setEditAuthor(e.target.value)}
                 placeholder="Author"
+                maxLength={BOOK_FIELD_MAX}
                 aria-label="Author"
                 className="text-muted-foreground bg-transparent border-b border-muted-foreground/30 focus:border-primary outline-none pb-1 w-full"
                 onKeyDown={e => { if (e.key === 'Enter') saveEdits(); if (e.key === 'Escape') cancelEditing() }}

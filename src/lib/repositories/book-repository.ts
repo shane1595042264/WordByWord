@@ -2,6 +2,7 @@ import { v4 as uuid } from 'uuid'
 import { db } from '@/lib/db/database'
 import type { Book } from '@/lib/db/models'
 import { syncService } from '../services/sync-service'
+import { capBookField } from '../book-field-limits'
 
 interface CreateBookInput {
   title: string
@@ -122,7 +123,8 @@ export class BookRepository {
   async retryAuthorPush(id: string): Promise<{ backendSyncFailed: boolean }> {
     const book = await db.books.get(id)
     if (!book?.remoteId) return { backendSyncFailed: false }
-    return this.putMetadata(book.remoteId, { author: book.author })
+    // Capped: an author stored over the server bound 400ed on every retry (KAN-445).
+    return this.putMetadata(book.remoteId, { author: capBookField(book.author) })
   }
 
   private async putMetadata(
