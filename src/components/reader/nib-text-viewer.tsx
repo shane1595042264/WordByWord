@@ -395,6 +395,11 @@ export const NibTextViewer = forwardRef<NibTextViewerHandle, NibTextViewerProps>
 ) {
   const [selectedWord, setSelectedWord] = useState<NibWord | null>(null)
   const [wordAnchorEl, setWordAnchorEl] = useState<HTMLElement | null>(null)
+  // The word the info panel was opened for (Enter or click). Kept apart from
+  // selectedWord, which follows the vim cursor, so a motion with the panel open
+  // doesn't re-point it at a word it isn't anchored to and re-translate on
+  // every keypress (KAN-447). Matches the PDF view's panelSel.
+  const [panelWord, setPanelWord] = useState<NibWord | null>(null)
   const wordSpanRefs = useRef<Map<number, HTMLSpanElement>>(new Map())
   // Set of flat word indices that are highlighted (sentence selection, line selection, etc.)
   const [highlightedIndices, setHighlightedIndices] = useState<Set<number>>(new Set())
@@ -799,6 +804,7 @@ export const NibTextViewer = forwardRef<NibTextViewerHandle, NibTextViewerProps>
     clearVimSelection() {
       // Close info panel, clear highlights, deselect word, and notify parent
       setWordAnchorEl(null)
+      setPanelWord(null)
       setSelectedWord(null)
       setHighlightedIndices(new Set())
       visualAnchorRef.current = null
@@ -812,6 +818,7 @@ export const NibTextViewer = forwardRef<NibTextViewerHandle, NibTextViewerProps>
       const span = wordSpanRefs.current.get(vimCursorRef.current)
       if (span) {
         setWordAnchorEl(span)
+        setPanelWord(word)
       }
       onWordSelect?.(word)
     },
@@ -1116,6 +1123,7 @@ export const NibTextViewer = forwardRef<NibTextViewerHandle, NibTextViewerProps>
   const handleWordClick = useCallback((word: NibWord, el: HTMLElement) => {
     setSelectedWord(word)
     setWordAnchorEl(el)
+    setPanelWord(word)
     // Update vim cursor to match clicked word
     const idx = wordIndexMap.get(word)
     if (idx !== undefined) setVimCursor(idx)
@@ -1125,6 +1133,7 @@ export const NibTextViewer = forwardRef<NibTextViewerHandle, NibTextViewerProps>
   const handleClosePanel = useCallback(() => {
     setSelectedWord(null)
     setWordAnchorEl(null)
+    setPanelWord(null)
     setHighlightedIndices(new Set())
     onDeselect?.()
   }, [onDeselect])
@@ -1439,9 +1448,9 @@ export const NibTextViewer = forwardRef<NibTextViewerHandle, NibTextViewerProps>
         ))}
 
         {/* Floating word info panel — only when anchor is set (click or Enter) */}
-        {selectedWord && wordAnchorEl && (
+        {panelWord && wordAnchorEl && (
           <WordInfoPanel
-            word={selectedWord}
+            word={panelWord}
             anchorEl={wordAnchorEl}
             showIndicators={showIndicators}
             onClose={handleClosePanel}
