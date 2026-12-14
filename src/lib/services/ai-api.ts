@@ -244,8 +244,13 @@ export async function recheckAiKey(id: string): Promise<AiKey> {
   return (await request<{ key: AiKey }>('POST', `/ai/keys/${id}/check`, {}, 'Could not check that key')).key
 }
 
-export function removeAiKey(id: string): Promise<void> {
-  return request('DELETE', `/ai/keys/${id}`, undefined, 'Could not remove that key')
+/**
+ * The settings the delete left behind: removing the "try first" provider's key
+ * clears that choice on the server too (KAN-449). Undefined from a nibble-api
+ * that still answers 204.
+ */
+export async function removeAiKey(id: string): Promise<AiSettings | undefined> {
+  return (await request<{ settings: AiSettings } | undefined>('DELETE', `/ai/keys/${id}`, undefined, 'Could not remove that key'))?.settings
 }
 
 export async function saveAiSettings(patch: Partial<AiSettings>): Promise<AiSettings> {

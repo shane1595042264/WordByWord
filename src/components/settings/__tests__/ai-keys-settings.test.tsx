@@ -223,4 +223,38 @@ describe('AiKeysSettings', () => {
     expect(await screen.findByText(/Could not refresh usage\. Failed to fetch/)).toBeTruthy()
     expect(screen.getByText('$0.0042')).toBeTruthy()
   })
+  it("removing a key shows the 'Try first' choice the server kept, not a local guess", async () => {
+    const openai: AiKey = { ...gemini, id: 'k-oai', provider: 'openai', keyHint: 'OPEN' }
+    const anthropic: AiKey = { ...gemini, id: 'k-ant', provider: 'anthropic', keyHint: 'ANTH' }
+    const deepseek: AiKey = { ...gemini, id: 'k-ds', provider: 'deepseek', keyHint: 'DEEP' }
+    api.fetchAiKeys.mockResolvedValue({ keys: [gemini, openai, anthropic, deepseek], settings: { preferredProvider: 'openai' } })
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    render(<AiKeysSettings />)
+    const select = (await screen.findByLabelText('Try first')) as HTMLSelectElement
+    expect(select.value).toBe('openai')
+
+    api.removeAiKey.mockResolvedValueOnce({ preferredProvider: null })
+    fireEvent.click(screen.getByRole('button', { name: /Remove OpenAI key/ }))
+    await waitFor(() => expect(select.value).toBe(''))
+    expect(api.removeAiKey).toHaveBeenCalledWith('k-oai')
+
+    // The server's answer wins even when it differs from what this page had (picked on another device).
+    api.removeAiKey.mockResolvedValueOnce({ preferredProvider: 'anthropic' })
+    fireEvent.click(screen.getByRole('button', { name: /Remove Google Gemini key/ }))
+    await waitFor(() => expect(api.removeAiKey).toHaveBeenCalledWith('k-gem'))
+    await waitFor(() => expect(select.value).toBe('anthropic'))
+
+    // A nibble-api that still answers 204 gives no settings: fall back to clearing a matching pick.
+    api.fetchAiKeys.mockResolvedValue({ keys: [gemini, openai, anthropic], settings: { preferredProvider: 'anthropic' } })
+    cleanup()
+    render(<AiKeysSettings />)
+    const again = (await screen.findByLabelText('Try first')) as HTMLSelectElement
+    expect(again.value).toBe('anthropic')
+    api.removeAiKey.mockResolvedValueOnce(undefined)
+    fireEvent.click(screen.getByRole('button', { name: /Remove Anthropic Claude key/ }))
+    await waitFor(() => expect(api.removeAiKey).toHaveBeenCalledWith('k-ant'))
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Remove Anthropic Claude key/ })).toBeNull())
+    expect((screen.getByLabelText('Try first') as HTMLSelectElement).value).toBe('')
+    confirm.mockRestore()
+  })
 })

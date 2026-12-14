@@ -190,9 +190,10 @@ export function AiKeysSettings() {
     if (!window.confirm(`Remove your ${labelOf(key.provider)} key (…${key.keyHint})? AI features that need it stop working until you add a key again.`)) return
     setBusyKeyId(key.id)
     try {
-      await removeAiKey(key.id)
+      const after = await removeAiKey(key.id)
       setKeys((prev) => (prev ?? []).filter((k) => k.id !== key.id))
-      if (settings.preferredProvider === key.provider) setSettings({ preferredProvider: null })
+      if (after) setSettings(after)
+      else if (settings.preferredProvider === key.provider) setSettings({ preferredProvider: null })
     } catch (err) {
       toast.error('Could not remove the key', { description: errorText(err) })
     } finally {
