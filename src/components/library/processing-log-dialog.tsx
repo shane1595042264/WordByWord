@@ -28,12 +28,19 @@ export function ProcessingLogDialog({ jobId, bookTitle, open, onClose, isLive = 
   const [fetchError, setFetchError] = useState<FetchError | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const lastTimestampRef = useRef<string | null>(null)
+  // Bumped by Retry: re-runs the fetch effect without the reset effect, so the
+  // lines already loaded stay and fetching resumes from the ?since= cursor.
+  const [retryCount, setRetryCount] = useState(0)
+
+  useEffect(() => {
+    if (!open) return
+    setLogs([])
+    lastTimestampRef.current = null
+  }, [open, jobId, isLive])
 
   useEffect(() => {
     if (!open) return
     setFetchError(null)
-    setLogs([])
-    lastTimestampRef.current = null
     let interval: ReturnType<typeof setInterval> | undefined
     let cancelled = false
 
@@ -96,13 +103,13 @@ export function ProcessingLogDialog({ jobId, bookTitle, open, onClose, isLive = 
       cancelled = true
       stopPolling()
     }
-  }, [open, jobId, isLive])
+  }, [open, jobId, isLive, retryCount])
 
   useEffect(() => {
     if (scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight
     }
-  }, [logs])
+  }, [logs, fetchError])
 
   const downloadLog = async () => {
     try {
@@ -145,13 +152,7 @@ export function ProcessingLogDialog({ jobId, bookTitle, open, onClose, isLive = 
           ref={scrollRef}
           className="flex-1 overflow-y-auto bg-black rounded-md p-3 font-mono text-xs text-green-400 min-h-[300px]"
         >
-          {fetchError ? (
-            <div data-testid="processing-log-error" className="text-red-400">
-              {fetchError === 'session_expired'
-                ? 'Session expired — please reload the page to continue viewing logs.'
-                : 'Failed to load logs — please try again.'}
-            </div>
-          ) : logs.length === 0 ? (
+          {logs.length === 0 && !fetchError ? (
             <span className="text-gray-500">Waiting for logs...</span>
           ) : (
             logs.map((log, i) => (
@@ -168,9 +169,21 @@ export function ProcessingLogDialog({ jobId, bookTitle, open, onClose, isLive = 
               </div>
             ))
           )}
+          {fetchError && (
+            <div data-testid="processing-log-error" className="text-red-400">
+              {fetchError === 'session_expired'
+                ? 'Session expired — please reload the page to continue viewing logs.'
+                : 'Failed to load logs — please try again.'}
+            </div>
+          )}
         </div>
 
         <div className="flex justify-end gap-2 pt-2">
+          {fetchError === 'fetch_failed' && (
+            <Button variant="outline" size="sm" onClick={() => setRetryCount(n => n + 1)}>
+              Retry
+            </Button>
+          )}
           <Button variant="outline" size="sm" onClick={downloadLog}>
             Download Log
           </Button>
